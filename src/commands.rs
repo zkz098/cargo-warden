@@ -6,8 +6,8 @@ use crate::cli::{BaselineAction, HookAction, I18nAction, ThemeAction};
 use cargo_warden::baseline::BaselineFile;
 use cargo_warden::checks;
 use cargo_warden::config::{LineCountMode, WardenConfig};
+use cargo_warden::hook;
 use cargo_warden::report::{OutputFormat, Severity};
-use cargo_warden::{gate, hook};
 
 pub(crate) struct RuntimeContext {
     pub(crate) format: OutputFormat,
@@ -650,45 +650,6 @@ pub(crate) fn handle_file_length(
         base_dir,
         ctx,
         "Maximum file line count exceeded",
-    )
-}
-
-pub(crate) fn handle_check(
-    config: &WardenConfig,
-    base_dir: &Path,
-    full: bool,
-    fix: bool,
-    parallel: bool,
-    no_parallel: bool,
-    ctx: &RuntimeContext,
-) -> Result<()> {
-    let parallel_override = resolve_parallel_override(parallel, no_parallel);
-    let static_parallel =
-        parallel_override.unwrap_or_else(|| config.check.as_ref().is_none_or(|c| c.parallel));
-
-    if fix {
-        checks::run_static_fixes(config, base_dir, !ctx.format.is_structured())?;
-        gate::runner::run_check_toolchain_steps_with_options(
-            base_dir,
-            config,
-            full,
-            true,
-            parallel_override,
-        )?;
-        return checks::run_static_checks_with_options(
-            config,
-            base_dir,
-            &ctx.static_opts(static_parallel),
-        );
-    }
-
-    checks::run_static_checks_with_options(config, base_dir, &ctx.static_opts(static_parallel))?;
-    gate::runner::run_check_toolchain_steps_with_options(
-        base_dir,
-        config,
-        full,
-        false,
-        parallel_override,
     )
 }
 

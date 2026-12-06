@@ -187,3 +187,17 @@ features = []
 # fix_command = "npm run lint:schema -- --fix"
 # cwd = "web"
 # env = { NODE_ENV = "test" }
+
+# Optional automatic target cleanup (`[clean]`)
+# [clean]
+# enabled = false
+# when = "after"              # "before" | "after" | "both"
+# condition = "always"        # "always" | "on_success" | "on_failure"
+# scopes = ["gate"]           # ["gate", "check"]
+# max_age_days = 7            # prune artifacts older than N days (built-in, no external tool needed)
+# max_target_size_mb = 4096   # optional: only clean when target/ reaches this size in MiB
+# packages = []               # optional: limit cleanup to specific package(s)
+# doc = false
+# release = false
+# dry_run = false
+# extra_args = []

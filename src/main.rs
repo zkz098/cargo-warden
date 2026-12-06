@@ -13,10 +13,10 @@ use cargo_warden::config::WardenConfig;
 use cargo_warden::{doctor, gate, git, init};
 use cli::{Cli, Commands};
 use commands::{
-    RuntimeContext, handle_baseline, handle_check, handle_ci_parity, handle_complexity, handle_dag,
+    RuntimeContext, handle_baseline, handle_ci_parity, handle_complexity, handle_dag,
     handle_file_length, handle_hook, handle_i18n, handle_theme, resolve_parallel_override,
 };
-use commands_extra::{handle_actions, handle_hygiene, handle_manifest};
+use commands_extra::{handle_actions, handle_check, handle_clean, handle_hygiene, handle_manifest};
 
 fn init_tracing(verbose: u8, quiet: bool) {
     let default_directive = if quiet {
@@ -237,6 +237,9 @@ fn dispatch_command(
             no_parallel,
             only,
             skip,
+            clean,
+            no_clean,
+            clean_days,
         } => {
             let parallel_override = resolve_parallel_override(parallel, no_parallel);
             let static_parallel = parallel_override
@@ -250,6 +253,8 @@ fn dispatch_command(
                 only,
                 skip,
                 impact_changeset: gate_changeset,
+                clean: resolve_parallel_override(clean, no_clean),
+                clean_days,
             };
             gate::runner::run_gate_with_static_options(
                 base_dir,
@@ -263,7 +268,31 @@ fn dispatch_command(
             fix,
             parallel,
             no_parallel,
-        } => handle_check(&config, base_dir, full, fix, parallel, no_parallel, ctx),
+            clean,
+            no_clean,
+            clean_days,
+        } => handle_check(
+            &config,
+            base_dir,
+            full,
+            fix,
+            parallel,
+            no_parallel,
+            clean,
+            no_clean,
+            clean_days,
+            ctx,
+        ),
+        Commands::Clean {
+            days,
+            dry_run,
+            doc,
+            release,
+            profile,
+            packages,
+        } => handle_clean(
+            &config, base_dir, days, dry_run, doc, release, profile, packages, ctx,
+        ),
         Commands::Hook { action } => handle_hook(action, base_dir),
     }
 }

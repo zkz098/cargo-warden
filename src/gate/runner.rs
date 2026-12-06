@@ -11,7 +11,8 @@ use std::process::Command;
 use std::time::Instant;
 
 use crate::checks;
-use crate::config::{GateConfig, WardenConfig};
+use crate::clean::{self, CleanOverrides};
+use crate::config::{CleanScope, GateConfig, WardenConfig};
 
 use super::impact::{AffectedScope, compute_affected_scope};
 pub use super::steps::{
@@ -32,18 +33,13 @@ pub struct GateRunOptions {
     pub skip: Vec<String>,
     /// Optional Git changeset (including deleted files) for impact-based incremental gate.
     pub impact_changeset: Option<std::collections::BTreeSet<std::path::PathBuf>>,
+    /// Override `[clean].enabled` for this run (`Some(true)` = `--clean`, `Some(false)` = `--no-clean`).
+    pub clean: Option<bool>,
+    /// Override `[clean].max_age_days` for this run (`--clean-days`).
+    pub clean_days: Option<u64>,
 }
 
-/// Scrub `CARGO_PKG_*` and other Cargo environment variables before invoking child cargo tools.
-pub fn scrub_cargo_metadata(command: &mut Command) {
-    const EXTRA: &[&str] = &["CARGO_MANIFEST_DIR", "CARGO_CRATE_NAME", "OUT_DIR"];
-    for (key, _) in std::env::vars() {
-        if key.starts_with("CARGO_PKG_") || EXTRA.contains(&key.as_str()) {
-            tracing::trace!(key = %key, "scrubbed cargo environment variable");
-            command.env_remove(key);
-        }
-    }
-}
+pub use crate::clean::scrub_cargo_metadata;
 
 /// Run static checks (when enabled) followed by the gate's Cargo and custom steps.
 pub fn run_gate_with_checks(
@@ -109,13 +105,28 @@ pub fn run_gate_with_static_options(
     }
 
     let parallel = opts.parallel.unwrap_or(gate_cfg.parallel) && !opts.fix;
-    run_gate_steps(
+    let clean_overrides = CleanOverrides {
+        enabled: opts.clean,
+        max_age_days: opts.clean_days,
+        ..Default::default()
+    };
+    let emit_text = !static_opts.format.is_structured();
+    clean::run_with_clean_hooks(
         root,
-        &steps,
-        gate_cfg.rustdocflags.as_deref(),
-        opts.full,
-        opts.keep_going,
-        parallel,
+        config,
+        CleanScope::Gate,
+        &clean_overrides,
+        emit_text,
+        || {
+            run_gate_steps(
+                root,
+                &steps,
+                gate_cfg.rustdocflags.as_deref(),
+                opts.full,
+                opts.keep_going,
+                parallel,
+            )
+        },
     )
 }
 

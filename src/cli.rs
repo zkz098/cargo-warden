@@ -260,6 +260,15 @@ pub enum Commands {
         /// Skip the specified step(s) (comma-separated)
         #[arg(long, value_delimiter = ',')]
         skip: Vec<String>,
+        /// Enable automatic target cleanup for this gate run
+        #[arg(long, conflicts_with = "no_clean")]
+        clean: bool,
+        /// Disable automatic target cleanup for this gate run
+        #[arg(long, conflicts_with = "clean")]
+        no_clean: bool,
+        /// Prune target artifacts older than N days instead of running full `cargo clean`
+        #[arg(long, value_name = "DAYS")]
+        clean_days: Option<u64>,
     },
 
     /// Run all configured static quality checks (and optional toolchain checks)
@@ -276,6 +285,37 @@ pub enum Commands {
         /// Force sequential execution of static checks
         #[arg(long, conflicts_with = "parallel")]
         no_parallel: bool,
+        /// Enable automatic target cleanup for this check run
+        #[arg(long, conflicts_with = "no_clean")]
+        clean: bool,
+        /// Disable automatic target cleanup for this check run
+        #[arg(long, conflicts_with = "clean")]
+        no_clean: bool,
+        /// Prune target artifacts older than N days instead of running full `cargo clean`
+        #[arg(long, value_name = "DAYS")]
+        clean_days: Option<u64>,
+    },
+
+    /// Clean target build artifacts (supports age-based pruning via `--days`)
+    Clean {
+        /// Prune artifacts older than N days instead of running full `cargo clean`
+        #[arg(long, value_name = "DAYS")]
+        days: Option<u64>,
+        /// Preview what would be deleted without removing files
+        #[arg(long)]
+        dry_run: bool,
+        /// Clean only documentation artifacts (`--doc`)
+        #[arg(long)]
+        doc: bool,
+        /// Clean only release artifacts (`--release`)
+        #[arg(long)]
+        release: bool,
+        /// Clean only artifacts for the specified Cargo profile
+        #[arg(long)]
+        profile: Option<String>,
+        /// Restrict cleanup to specific package(s) (`-p <pkg>`)
+        #[arg(short = 'p', long = "package")]
+        packages: Vec<String>,
     },
 
     /// Manage Git hooks (pre-commit / pre-push) for cargo-warden

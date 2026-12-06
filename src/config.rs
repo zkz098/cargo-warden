@@ -19,6 +19,7 @@ pub struct WardenConfig {
     pub manifest: Option<ManifestConfig>,
     pub check: Option<CheckConfig>,
     pub gate: Option<GateConfig>,
+    pub clean: Option<CleanConfig>,
 }
 
 /// Optional Cargo toolchain checks integrated into `cargo warden check`.
@@ -645,6 +646,89 @@ pub struct TestGroupConfig {
     pub name: String,
     pub packages: Vec<String>,
     pub features: Vec<String>,
+}
+
+/// When automatic cleanup should run relative to Cargo toolchain steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanWhen {
+    Before,
+    #[default]
+    After,
+    Both,
+}
+
+/// Outcome condition under which post-run (`after` / `both`) cleanup executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanCondition {
+    #[default]
+    Always,
+    OnSuccess,
+    OnFailure,
+}
+
+/// Commands that participate in automatic runtime cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanScope {
+    Gate,
+    Check,
+}
+
+/// Runtime automatic `cargo clean` and age-based target pruning configuration (`[clean]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanConfig {
+    /// Enable automatic cleanup during configured command scopes (default: false)
+    pub enabled: bool,
+    /// When to run cleanup relative to Cargo steps: `before`, `after`, or `both`
+    pub when: CleanWhen,
+    /// Condition for post-run cleanup: `always`, `on_success`, or `on_failure`
+    pub condition: CleanCondition,
+    /// Command scopes where automatic cleanup applies (default: `["gate"]`)
+    pub scopes: Vec<CleanScope>,
+    /// Prune target artifacts older than N days instead of running full `cargo clean`
+    pub max_age_days: Option<u64>,
+    /// Only trigger cleanup when `target/` size reaches or exceeds this threshold in MiB
+    pub max_target_size_mb: Option<u64>,
+    /// Restrict cleanup to specific workspace package(s) (`-p <pkg>`)
+    pub packages: Vec<String>,
+    /// Clean only documentation artifacts (`--doc`)
+    pub doc: bool,
+    /// Clean only artifacts for the specified Cargo profile (`--profile <name>`)
+    pub profile: Option<String>,
+    /// Clean only release artifacts (`--release`)
+    pub release: bool,
+    /// Clean only artifacts for the specified target triple (`--target <triple>`)
+    pub target: Option<String>,
+    /// Override target directory (`--target-dir <dir>`)
+    pub target_dir: Option<PathBuf>,
+    /// Preview what would be deleted without removing files (`--dry-run`)
+    pub dry_run: bool,
+    /// Additional arguments forwarded to `cargo clean`
+    pub extra_args: Vec<String>,
+}
+
+impl Default for CleanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            when: CleanWhen::After,
+            condition: CleanCondition::Always,
+            scopes: vec![CleanScope::Gate],
+            max_age_days: None,
+            max_target_size_mb: None,
+            packages: Vec::new(),
+            doc: false,
+            profile: None,
+            release: false,
+            target: None,
+            target_dir: None,
+            dry_run: false,
+            extra_args: Vec::new(),
+        }
+    }
 }
 
 /// Origin from which a `WardenConfig` was loaded.
