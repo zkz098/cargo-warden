@@ -56,6 +56,19 @@ fn comment_style_for_ext(ext: &str) -> CommentStyle {
     }
 }
 
+fn count_physical_lines(content: &str) -> usize {
+    let bytes = content.as_bytes();
+    if bytes.is_empty() {
+        return 0;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if bytes.last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
 /// Count effective code lines (SLOC), excluding blank lines and comments.
 pub fn count_effective_lines(content: &str, ext: &str) -> usize {
     let style = comment_style_for_ext(ext);
@@ -335,11 +348,13 @@ pub fn collect_file_length_with_overrides(
                     LineCountMode::Effective => "effective",
                 };
 
-                let physical_lines = content.lines().count();
-                let effective_lines = count_effective_lines(&content, ext);
-                let measured = match eff_mode {
-                    LineCountMode::Physical => physical_lines,
-                    LineCountMode::Effective => effective_lines,
+                let physical_lines = count_physical_lines(&content);
+                let (effective_lines, measured) = match eff_mode {
+                    LineCountMode::Physical => (0, physical_lines),
+                    LineCountMode::Effective => {
+                        let sloc = count_effective_lines(&content, ext);
+                        (sloc, sloc)
+                    }
                 };
                 tracing::trace!(
                     file = %path.display(),

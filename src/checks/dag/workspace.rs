@@ -16,7 +16,6 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Options controlling a workspace crate DAG check run.
 #[derive(Debug, Clone)]
@@ -83,6 +82,14 @@ pub fn check_workspace_dag(base_dir: &Path, config: &WorkspaceDagConfig) -> Resu
 
 /// Collect structured diagnostics for workspace crate dependency boundaries.
 pub fn collect_workspace_dag(opts: &WorkspaceDagOptions<'_>) -> Result<Vec<Diagnostic>> {
+    collect_workspace_dag_with_cache(opts, None)
+}
+
+/// Collect structured diagnostics for workspace crate dependency boundaries using a shared metadata cache.
+pub fn collect_workspace_dag_with_cache(
+    opts: &WorkspaceDagOptions<'_>,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<Vec<Diagnostic>> {
     if let Some(changed) = opts.changeset
         && !changeset_touches_manifests(changed)
     {
@@ -90,7 +97,13 @@ pub fn collect_workspace_dag(opts: &WorkspaceDagOptions<'_>) -> Result<Vec<Diagn
         return Ok(Vec::new());
     }
 
-    let metadata = fetch_cargo_metadata(opts.base_dir, opts.config.check_version_conflicts)?;
+    let metadata = match cache {
+        Some(c) => c.get(opts.base_dir, opts.config.check_version_conflicts)?,
+        None => std::sync::Arc::new(crate::metadata::fetch_cargo_metadata_uncached(
+            opts.base_dir,
+            opts.config.check_version_conflicts,
+        )?),
+    };
     let (crates, external_versions) = parse_workspace_metadata(opts.base_dir, &metadata)?;
     let ws_names: BTreeSet<String> = crates.iter().map(|c| c.name.clone()).collect();
 
@@ -240,23 +253,6 @@ fn dep_kind_enabled(kind: DepKind, cfg: &WorkspaceDagConfig) -> bool {
         DepKind::Dev => cfg.include_dev_dependencies,
         DepKind::Build => cfg.include_build_dependencies,
     }
-}
-
-fn fetch_cargo_metadata(base_dir: &Path, full_graph: bool) -> Result<serde_json::Value> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("metadata");
-    if !full_graph {
-        cmd.arg("--no-deps");
-    }
-    cmd.args(["--format-version", "1"]).current_dir(base_dir);
-    let output = cmd.output().context("Failed to run `cargo metadata`")?;
-    if !output.status.success() {
-        bail!(
-            "`cargo metadata` failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    serde_json::from_slice(&output.stdout).context("Failed to parse `cargo metadata` JSON")
 }
 
 type ExternalVersions = BTreeMap<String, BTreeSet<String>>;

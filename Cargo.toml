@@ -19,6 +19,7 @@ globset = "0.4"
 ignore = "0.4"
 mimalloc = "0.1.52"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+rayon = "1.10"
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -33,3 +34,7 @@ tempfile = "3.27.0"
 
 [package.metadata.cargo-machete]
 ignored = ["proc-macro2"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

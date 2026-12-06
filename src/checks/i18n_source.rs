@@ -464,8 +464,8 @@ struct RustTrVisitor<'a> {
 }
 
 impl<'a> RustTrVisitor<'a> {
-    fn matches_name(&self, name: &str) -> bool {
-        self.tr_macros.contains(&name)
+    fn matches_ident(&self, ident: &syn::Ident) -> bool {
+        self.tr_macros.iter().any(|&name| ident == name)
     }
 
     fn record_lit_str(&mut self, ctx: Option<String>, lit: &syn::LitStr) {
@@ -520,7 +520,7 @@ impl<'ast> Visit<'ast> for RustTrVisitor<'_> {
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
         if let Expr::Path(path_expr) = node.func.as_ref()
             && let Some(last) = path_expr.path.segments.last()
-            && self.matches_name(&last.ident.to_string())
+            && self.matches_ident(&last.ident)
             && let Some(Expr::Lit(expr_lit)) = node.args.first()
             && let Lit::Str(lit) = &expr_lit.lit
         {
@@ -530,7 +530,7 @@ impl<'ast> Visit<'ast> for RustTrVisitor<'_> {
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        if self.matches_name(&node.method.to_string())
+        if self.matches_ident(&node.method)
             && let Some(Expr::Lit(expr_lit)) = node.args.first()
             && let Lit::Str(lit) = &expr_lit.lit
         {
@@ -541,7 +541,7 @@ impl<'ast> Visit<'ast> for RustTrVisitor<'_> {
 
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
         if let Some(last) = node.mac.path.segments.last()
-            && self.matches_name(&last.ident.to_string())
+            && self.matches_ident(&last.ident)
         {
             self.record_from_tokens(node.mac.tokens.clone());
         }
@@ -551,7 +551,7 @@ impl<'ast> Visit<'ast> for RustTrVisitor<'_> {
     fn visit_stmt(&mut self, node: &'ast Stmt) {
         if let Stmt::Macro(stmt_mac) = node
             && let Some(last) = stmt_mac.mac.path.segments.last()
-            && self.matches_name(&last.ident.to_string())
+            && self.matches_ident(&last.ident)
         {
             self.record_from_tokens(stmt_mac.mac.tokens.clone());
         }

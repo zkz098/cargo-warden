@@ -3,7 +3,7 @@
 use crate::report::{Diagnostic, Severity};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -104,7 +104,7 @@ impl BaselineFile {
         let active_fingerprints = collect_live_fingerprints(current_diagnostics);
         self.entries
             .keys()
-            .filter(|fp| !active_fingerprints.contains(*fp))
+            .filter(|fp| !active_fingerprints.contains(fp.as_str()))
             .count()
     }
 
@@ -114,7 +114,7 @@ impl BaselineFile {
         let live_fingerprints = collect_live_fingerprints(current_diagnostics);
         let mut removed_keys = Vec::new();
         self.entries.retain(|fp, _| {
-            let keep = live_fingerprints.contains(fp);
+            let keep = live_fingerprints.contains(fp.as_str());
             if !keep {
                 removed_keys.push(fp.clone());
             }
@@ -129,14 +129,14 @@ impl BaselineFile {
     }
 }
 
-fn collect_live_fingerprints(diagnostics: &[Diagnostic]) -> BTreeSet<String> {
+fn collect_live_fingerprints(diagnostics: &[Diagnostic]) -> HashSet<&str> {
     diagnostics
         .iter()
         .filter(|d| {
             d.severity != Severity::Warning
                 && !(d.suppressed && d.suppression_reason.as_deref() == Some("inline"))
         })
-        .map(|d| d.fingerprint.clone())
+        .map(|d| d.fingerprint.as_str())
         .collect()
 }
 

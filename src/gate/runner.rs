@@ -14,12 +14,13 @@ use crate::checks;
 use crate::clean::{self, CleanOverrides};
 use crate::config::{CleanScope, GateConfig, WardenConfig};
 
-use super::impact::{AffectedScope, compute_affected_scope};
+use super::impact::{AffectedScope, compute_affected_scope_with_cache};
 pub use super::steps::{
     GateStep, Step, build_all_steps, build_all_steps_with_scope, build_filtered_all_steps,
     build_filtered_all_steps_with_scope, build_filtered_steps, build_steps, tool_is_installed,
     toolchain_is_installed,
 };
+use crate::metadata::MetadataCache;
 
 /// Options controlling a `cargo warden gate` execution.
 #[derive(Debug, Clone, Default)]
@@ -68,11 +69,13 @@ pub fn run_gate_with_static_options(
             .any(|s| s == "checks" || s == "check")
         && (opts.only.is_empty() || opts.only.iter().any(|s| s == "checks" || s == "check"));
 
+    let metadata_cache = MetadataCache::new();
+
     if run_checks {
         if opts.fix {
             checks::run_static_fixes(config, root, !static_opts.format.is_structured())?;
         }
-        checks::run_static_checks_with_options(config, root, static_opts)?;
+        checks::run_static_checks_with_cache(config, root, static_opts, &metadata_cache)?;
         if !static_opts.format.is_structured() {
             println!();
         }
@@ -80,7 +83,7 @@ pub fn run_gate_with_static_options(
 
     let affected_scope = match opts.impact_changeset.as_ref().or(static_opts.changeset) {
         Some(changed) => {
-            let scope = compute_affected_scope(root, changed)?;
+            let scope = compute_affected_scope_with_cache(root, changed, Some(&metadata_cache))?;
             if !static_opts.format.is_structured() {
                 print_incremental_scope(&scope);
             }

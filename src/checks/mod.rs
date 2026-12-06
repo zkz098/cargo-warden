@@ -13,6 +13,7 @@ pub mod slint_theme;
 
 use crate::baseline::{BaselineApplyStats, BaselineFile};
 use crate::config::WardenConfig;
+use crate::metadata::MetadataCache;
 use crate::report::{CheckReport, Diagnostic, OutputFormat, Severity};
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
@@ -170,6 +171,7 @@ fn run_workspace_dag_task(
     config: &WardenConfig,
     base_dir: &Path,
     opts: &StaticRunOptions<'_>,
+    cache: &MetadataCache,
 ) -> Result<Option<CheckTaskOutcome>> {
     let Some(dag_cfg) = &config.dag else {
         return Ok(None);
@@ -180,12 +182,15 @@ fn run_workspace_dag_task(
     if !ws_cfg.is_active() {
         return Ok(None);
     }
-    let diags = dag::workspace::collect_workspace_dag(&dag::workspace::WorkspaceDagOptions {
-        base_dir,
-        config: ws_cfg,
-        changeset: opts.changeset,
-        emit_text: false,
-    })?;
+    let diags = dag::workspace::collect_workspace_dag_with_cache(
+        &dag::workspace::WorkspaceDagOptions {
+            base_dir,
+            config: ws_cfg,
+            changeset: opts.changeset,
+            emit_text: false,
+        },
+        Some(cache),
+    )?;
     let ok_line = (!diags
         .iter()
         .any(|d| !d.suppressed && d.severity == Severity::Error))
@@ -202,11 +207,12 @@ fn run_ci_parity_task(
     config: &WardenConfig,
     base_dir: &Path,
     opts: &StaticRunOptions<'_>,
+    cache: &MetadataCache,
 ) -> Result<Option<CheckTaskOutcome>> {
     let Some(ci_cfg) = &config.ci_parity else {
         return Ok(None);
     };
-    let diags = ci_parity::collect_ci_parity(
+    let diags = ci_parity::collect_ci_parity_with_cache(
         base_dir,
         &ci_parity::CiParityOptions {
             ci_file: &ci_cfg.workflow,
@@ -217,6 +223,7 @@ fn run_ci_parity_task(
             changeset: opts.changeset,
             emit_text: false,
         },
+        Some(cache),
     )?;
     let ok_line = (!diags
         .iter()
@@ -270,16 +277,20 @@ fn run_manifest_task(
     config: &WardenConfig,
     base_dir: &Path,
     opts: &StaticRunOptions<'_>,
+    cache: &MetadataCache,
 ) -> Result<Option<CheckTaskOutcome>> {
     let Some(manifest_cfg) = &config.manifest else {
         return Ok(None);
     };
-    let diags = manifest::collect_manifest(&manifest::ManifestOptions {
-        base_dir,
-        config: manifest_cfg,
-        changeset: opts.changeset,
-        emit_text: false,
-    })?;
+    let diags = manifest::collect_manifest_with_cache(
+        &manifest::ManifestOptions {
+            base_dir,
+            config: manifest_cfg,
+            changeset: opts.changeset,
+            emit_text: false,
+        },
+        Some(cache),
+    )?;
     let ok_line = (!diags
         .iter()
         .any(|d| !d.suppressed && d.severity == Severity::Error))
@@ -391,6 +402,17 @@ pub fn collect_all_static_checks(
     base_dir: &Path,
     opts: &StaticRunOptions<'_>,
 ) -> Result<Vec<Diagnostic>> {
+    let local_cache = MetadataCache::new();
+    collect_all_static_checks_with_cache(config, base_dir, opts, &local_cache)
+}
+
+/// Collect diagnostics across all configured static checks using a shared metadata cache.
+pub fn collect_all_static_checks_with_cache(
+    config: &WardenConfig,
+    base_dir: &Path,
+    opts: &StaticRunOptions<'_>,
+    metadata_cache: &MetadataCache,
+) -> Result<Vec<Diagnostic>> {
     let emit_text = !opts.format.is_structured();
     let ast_plans = ast_pipeline::build_plans(config, base_dir, opts)?;
     let hygiene_ignore_tests = config.hygiene.as_ref().is_none_or(|h| h.ignore_tests);
@@ -399,43 +421,51 @@ pub fn collect_all_static_checks(
         .parallel
     {
         tracing::debug!("running static quality checks with shared AST and file-level parallelism");
-        std::thread::scope(|s| {
-            let ci_handle = s.spawn(|| run_ci_parity_task(config, base_dir, opts));
-            let actions_handle = s.spawn(|| run_actions_task(config, base_dir, opts));
-            let fl_handle = s.spawn(|| run_file_length_task(config, base_dir, opts, true));
-            let theme_handle = s.spawn(|| run_slint_theme_task(config, base_dir, opts, true));
-            let ws_dag_handle = s.spawn(|| run_workspace_dag_task(config, base_dir, opts));
-            let manifest_handle = s.spawn(|| run_manifest_task(config, base_dir, opts));
-            let ast_results =
+        let mut fl_res = None;
+        let mut ci_res = None;
+        let mut actions_res = None;
+        let mut theme_res = None;
+        let mut ws_dag_res = None;
+        let mut manifest_res = None;
+        let mut ast_results = Vec::new();
+        rayon::scope(|s| {
+            s.spawn(|_| ci_res = Some(run_ci_parity_task(config, base_dir, opts, metadata_cache)));
+            s.spawn(|_| actions_res = Some(run_actions_task(config, base_dir, opts)));
+            s.spawn(|_| fl_res = Some(run_file_length_task(config, base_dir, opts, true)));
+            s.spawn(|_| theme_res = Some(run_slint_theme_task(config, base_dir, opts, true)));
+            s.spawn(|_| {
+                ws_dag_res = Some(run_workspace_dag_task(
+                    config,
+                    base_dir,
+                    opts,
+                    metadata_cache,
+                ))
+            });
+            s.spawn(|_| {
+                manifest_res = Some(run_manifest_task(config, base_dir, opts, metadata_cache))
+            });
+            ast_results =
                 ast_pipeline::run_shared_ast_tasks(&ast_plans, hygiene_ignore_tests, true);
-
-            let join_task = |h: std::thread::ScopedJoinHandle<
-                '_,
-                Result<Option<CheckTaskOutcome>>,
-            >| match h.join() {
-                Ok(res) => res,
-                Err(_) => bail!("Static check worker thread panicked"),
-            };
-            (
-                join_task(fl_handle),
-                join_task(ci_handle),
-                join_task(actions_handle),
-                join_task(theme_handle),
-                join_task(ws_dag_handle),
-                join_task(manifest_handle),
-                ast_results,
-            )
-        })
+        });
+        (
+            fl_res.expect("file_length task completed"),
+            ci_res.expect("ci_parity task completed"),
+            actions_res.expect("actions task completed"),
+            theme_res.expect("slint_theme task completed"),
+            ws_dag_res.expect("workspace_dag task completed"),
+            manifest_res.expect("manifest task completed"),
+            ast_results,
+        )
     } else {
         tracing::debug!("running static quality checks sequentially with shared AST");
         let fl_res = run_file_length_task(config, base_dir, opts, false);
         let ast_results =
             ast_pipeline::run_shared_ast_tasks(&ast_plans, hygiene_ignore_tests, false);
-        let ci_res = run_ci_parity_task(config, base_dir, opts);
+        let ci_res = run_ci_parity_task(config, base_dir, opts, metadata_cache);
         let actions_res = run_actions_task(config, base_dir, opts);
         let theme_res = run_slint_theme_task(config, base_dir, opts, false);
-        let ws_dag_res = run_workspace_dag_task(config, base_dir, opts);
-        let manifest_res = run_manifest_task(config, base_dir, opts);
+        let ws_dag_res = run_workspace_dag_task(config, base_dir, opts, metadata_cache);
+        let manifest_res = run_manifest_task(config, base_dir, opts, metadata_cache);
         (
             fl_res,
             ci_res,
@@ -674,6 +704,17 @@ pub fn run_static_checks_with_options(
     base_dir: &Path,
     opts: &StaticRunOptions<'_>,
 ) -> Result<()> {
+    let local_cache = MetadataCache::new();
+    run_static_checks_with_cache(config, base_dir, opts, &local_cache)
+}
+
+/// Run all static quality checks with a shared metadata cache.
+pub fn run_static_checks_with_cache(
+    config: &WardenConfig,
+    base_dir: &Path,
+    opts: &StaticRunOptions<'_>,
+    metadata_cache: &MetadataCache,
+) -> Result<()> {
     if !opts.format.is_structured() {
         let mode = if opts.parallel {
             "in parallel"
@@ -683,7 +724,7 @@ pub fn run_static_checks_with_options(
         println!("🔍 [warden] running all configured static quality checks ({mode})...");
     }
 
-    let diagnostics = collect_all_static_checks(config, base_dir, opts)?;
+    let diagnostics = collect_all_static_checks_with_cache(config, base_dir, opts, metadata_cache)?;
     let (report, stats) = apply_baseline_and_report_with_scope(
         diagnostics,
         base_dir,

@@ -10,25 +10,20 @@ use crate::report::{Diagnostic, Severity, normalize_rel_path};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Extract workspace member package names using `cargo metadata`.
 pub fn workspace_members(root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(root)
-        .output()
-        .context("Failed to run `cargo metadata`")?;
+    workspace_members_with_cache(root, None)
+}
 
-    if !output.status.success() {
-        bail!(
-            "`cargo metadata` failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("Failed to parse `cargo metadata` JSON")?;
+fn workspace_members_with_cache(
+    root: &Path,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<Vec<String>> {
+    let metadata = match cache {
+        Some(c) => c.get(root, false)?,
+        None => std::sync::Arc::new(crate::metadata::fetch_cargo_metadata_uncached(root, false)?),
+    };
 
     let mut members: Vec<String> = metadata["packages"]
         .as_array()
@@ -153,6 +148,15 @@ fn should_run_in_changeset(ci_file: &Path, changeset: &BTreeSet<PathBuf>) -> boo
 
 /// Collect structured CI parity diagnostics.
 pub fn collect_ci_parity(root: &Path, opts: &CiParityOptions<'_>) -> Result<Vec<Diagnostic>> {
+    collect_ci_parity_with_cache(root, opts, None)
+}
+
+/// Collect structured CI parity diagnostics using a shared metadata cache.
+pub fn collect_ci_parity_with_cache(
+    root: &Path,
+    opts: &CiParityOptions<'_>,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<Vec<Diagnostic>> {
     if let Some(changed) = opts.changeset
         && !should_run_in_changeset(opts.ci_file, changed)
     {
@@ -179,7 +183,7 @@ pub fn collect_ci_parity(root: &Path, opts: &CiParityOptions<'_>) -> Result<Vec<
         bail!("CI workflow file not found at: {}", full_ci_path.display());
     }
 
-    let members = workspace_members(root)?;
+    let members = workspace_members_with_cache(root, cache)?;
     tracing::trace!(members = ?members, "retrieved cargo workspace members");
     let active_members: Vec<&String> = members
         .iter()

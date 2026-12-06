@@ -62,8 +62,21 @@ struct EffectiveHygieneRules {
     forbid_println: bool,
 }
 
+pub(crate) fn compile_hygiene_overrides<'a>(
+    overrides: &'a [HygieneOverride],
+) -> Vec<(PathPatternMatcher, &'a HygieneOverride)> {
+    overrides
+        .iter()
+        .map(|ov| (PathPatternMatcher::new(&ov.paths), ov))
+        .collect()
+}
+
 impl EffectiveHygieneRules {
-    fn from_config(rel_path: &Path, cfg: &HygieneConfig) -> Self {
+    fn from_config(
+        rel_path: &Path,
+        cfg: &HygieneConfig,
+        compiled_overrides: &[(PathPatternMatcher, &HygieneOverride)],
+    ) -> Self {
         let mut rules = Self {
             forbid_unsafe: cfg.forbid_unsafe,
             require_safety_comment: cfg.require_safety_comment,
@@ -73,18 +86,17 @@ impl EffectiveHygieneRules {
             forbid_todo: cfg.forbid_todo,
             forbid_println: cfg.forbid_println,
         };
-        apply_overrides(rel_path, &cfg.overrides, &mut rules);
+        apply_overrides(rel_path, compiled_overrides, &mut rules);
         rules
     }
 }
 
 fn apply_overrides(
     rel_path: &Path,
-    overrides: &[HygieneOverride],
+    compiled_overrides: &[(PathPatternMatcher, &HygieneOverride)],
     rules: &mut EffectiveHygieneRules,
 ) {
-    for ov in overrides {
-        let matcher = PathPatternMatcher::new(&ov.paths);
+    for (matcher, ov) in compiled_overrides {
         if !matcher.matches(rel_path) {
             continue;
         }
@@ -205,7 +217,8 @@ fn has_safety_comment(lines: &[&str], line_1based: usize) -> bool {
 }
 
 struct HygieneVisitor<'a> {
-    lines: Vec<&'a str>,
+    content: &'a str,
+    lines: Option<Vec<&'a str>>,
     ignore_tests: bool,
     findings: Vec<HygieneFinding>,
 }
@@ -213,14 +226,18 @@ struct HygieneVisitor<'a> {
 impl<'a> HygieneVisitor<'a> {
     fn new(content: &'a str, ignore_tests: bool) -> Self {
         Self {
-            lines: content.lines().collect(),
+            content,
+            lines: None,
             ignore_tests,
             findings: Vec::new(),
         }
     }
 
     fn record_unsafe(&mut self, line: usize, detail: &str) {
-        let has_safety_comment = has_safety_comment(&self.lines, line);
+        let lines = self
+            .lines
+            .get_or_insert_with(|| self.content.lines().collect());
+        let has_safety_comment = has_safety_comment(lines, line);
         self.findings.push(HygieneFinding {
             kind: HygieneKind::Unsafe,
             line,
@@ -233,14 +250,25 @@ impl<'a> HygieneVisitor<'a> {
         let Some(seg) = mac.path.segments.last() else {
             return;
         };
-        let name = seg.ident.to_string();
-        let line = seg.ident.span().start().line;
-        let kind = match name.as_str() {
-            "dbg" => HygieneKind::Dbg,
-            "todo" | "unimplemented" => HygieneKind::Todo,
-            "println" | "eprintln" | "print" | "eprint" => HygieneKind::Println,
-            _ => return,
+        let ident = &seg.ident;
+        let (kind, name) = if ident == "dbg" {
+            (HygieneKind::Dbg, "dbg")
+        } else if ident == "todo" {
+            (HygieneKind::Todo, "todo")
+        } else if ident == "unimplemented" {
+            (HygieneKind::Todo, "unimplemented")
+        } else if ident == "println" {
+            (HygieneKind::Println, "println")
+        } else if ident == "eprintln" {
+            (HygieneKind::Println, "eprintln")
+        } else if ident == "print" {
+            (HygieneKind::Println, "print")
+        } else if ident == "eprint" {
+            (HygieneKind::Println, "eprint")
+        } else {
+            return;
         };
+        let line = ident.span().start().line;
         self.findings.push(HygieneFinding {
             kind,
             line,
@@ -301,16 +329,27 @@ impl<'ast> Visit<'ast> for HygieneVisitor<'_> {
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        let method = node.method.to_string();
-        let line = node.method.span().start().line;
-        if (method == "unwrap" || method == "unwrap_err") && node.args.is_empty() {
+        let ident = &node.method;
+        if node.args.is_empty() && (ident == "unwrap" || ident == "unwrap_err") {
+            let line = ident.span().start().line;
+            let method = if ident == "unwrap" {
+                "unwrap"
+            } else {
+                "unwrap_err"
+            };
             self.findings.push(HygieneFinding {
                 kind: HygieneKind::Unwrap,
                 line,
                 detail: format!(".{method}()"),
                 has_safety_comment: false,
             });
-        } else if (method == "expect" || method == "expect_err") && node.args.len() == 1 {
+        } else if node.args.len() == 1 && (ident == "expect" || ident == "expect_err") {
+            let line = ident.span().start().line;
+            let method = if ident == "expect" {
+                "expect"
+            } else {
+                "expect_err"
+            };
             self.findings.push(HygieneFinding {
                 kind: HygieneKind::Expect,
                 line,
@@ -351,10 +390,11 @@ pub(crate) fn build_hygiene_diagnostics(
     suppressions: &FileSuppressions,
     base_dir: &Path,
     cfg: &HygieneConfig,
+    compiled_overrides: &[(PathPatternMatcher, &HygieneOverride)],
 ) -> Vec<Diagnostic> {
     let rel = normalize_rel_path(base_dir, path);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let rules = EffectiveHygieneRules::from_config(&rel, cfg);
+    let rules = EffectiveHygieneRules::from_config(&rel, cfg, compiled_overrides);
     let mut diagnostics = Vec::new();
 
     for f in findings {
@@ -497,19 +537,25 @@ pub fn collect_hygiene(
     }
 
     let files = discover_hygiene_files(paths, opts);
+    let compiled_overrides = compile_hygiene_overrides(&opts.config.overrides);
     let per_file = parallel::map_items(&files, true, |path| {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read {}", path.display()))
             .ok()?;
         let syntax = syn::parse_file(&content).ok()?;
         let findings = scan_ast_hygiene(&syntax, &content, opts.config.ignore_tests);
-        let suppressions = FileSuppressions::parse(&content);
+        let suppressions = if content.contains("warden:allow") {
+            FileSuppressions::parse(&content)
+        } else {
+            FileSuppressions::default()
+        };
         Some(build_hygiene_diagnostics(
             path,
             &findings,
             &suppressions,
             opts.base_dir,
             opts.config,
+            &compiled_overrides,
         ))
     });
 

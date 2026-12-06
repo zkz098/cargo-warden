@@ -360,8 +360,13 @@ fn execute_single_task(
         }
     };
 
-    let suppressions = (task.want_complexity || task.want_dag || task.want_hygiene)
-        .then(|| FileSuppressions::parse(&content));
+    let suppressions = (task.want_complexity || task.want_dag || task.want_hygiene).then(|| {
+        if content.contains("warden:allow") {
+            FileSuppressions::parse(&content)
+        } else {
+            FileSuppressions::default()
+        }
+    });
     let complexity_reports = task
         .want_complexity
         .then(|| complexity::scan_ast_reports(&task.path, &syntax));
@@ -409,6 +414,7 @@ pub(crate) fn finish_complexity_outcome(
         overrides: &comp_cfg.overrides,
     };
 
+    let compiled_overrides = complexity::compile_complexity_overrides(policy.overrides);
     let mut report_count = 0usize;
     let mut files_scanned = 0usize;
     let mut diags = Vec::new();
@@ -427,6 +433,7 @@ pub(crate) fn finish_complexity_outcome(
             suppressions,
             &comp_opts,
             &policy,
+            &compiled_overrides,
         ));
     }
 
@@ -454,6 +461,7 @@ pub(crate) fn finish_hygiene_outcome(
 ) -> Option<CheckTaskOutcome> {
     let plan = plan?;
     let hyg_cfg = config.hygiene.as_ref()?;
+    let compiled_overrides = hygiene::compile_hygiene_overrides(&hyg_cfg.overrides);
     let mut files_scanned = 0usize;
     let mut diags = Vec::new();
 
@@ -470,6 +478,7 @@ pub(crate) fn finish_hygiene_outcome(
             suppressions,
             base_dir,
             hyg_cfg,
+            &compiled_overrides,
         ));
     }
 

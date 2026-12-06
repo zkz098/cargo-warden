@@ -243,10 +243,20 @@ struct EffectiveLimits {
     max_params: Option<usize>,
 }
 
+pub(crate) fn compile_complexity_overrides<'a>(
+    overrides: &'a [ComplexityOverride],
+) -> Vec<(PathPatternMatcher, &'a ComplexityOverride)> {
+    overrides
+        .iter()
+        .map(|ov| (PathPatternMatcher::new(&ov.paths), ov))
+        .collect()
+}
+
 fn resolve_limits(
     rel_path: &Path,
     base_max: usize,
     policy: &ComplexityPolicy<'_>,
+    compiled_overrides: &[(PathPatternMatcher, &ComplexityOverride)],
 ) -> EffectiveLimits {
     let mut limits = EffectiveLimits {
         max_complexity: base_max,
@@ -254,8 +264,7 @@ fn resolve_limits(
         max_nesting: policy.max_nesting,
         max_params: policy.max_params,
     };
-    for ov in policy.overrides {
-        let matcher = PathPatternMatcher::new(&ov.paths);
+    for (matcher, ov) in compiled_overrides {
         if matcher.matches(rel_path) {
             if let Some(m) = ov.max {
                 limits.max_complexity = m;
@@ -283,7 +292,11 @@ fn analyze_file_with_content(path: &Path) -> Result<(Vec<ComplexityReport>, File
         .with_context(|| format!("Failed to parse Rust syntax in {}", path.display()))?;
 
     let reports = scan_ast_reports(path, &syntax);
-    let suppressions = FileSuppressions::parse(&content);
+    let suppressions = if content.contains("warden:allow") {
+        FileSuppressions::parse(&content)
+    } else {
+        FileSuppressions::default()
+    };
     Ok((reports, suppressions))
 }
 
@@ -302,10 +315,11 @@ pub(crate) fn build_complexity_diagnostics_with_policy(
     suppressions: &FileSuppressions,
     opts: &ComplexityOptions<'_>,
     policy: &ComplexityPolicy<'_>,
+    compiled_overrides: &[(PathPatternMatcher, &ComplexityOverride)],
 ) -> Vec<Diagnostic> {
     let rel = normalize_rel_path(opts.base_dir, path);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let limits = resolve_limits(&rel, opts.max_complexity, policy);
+    let limits = resolve_limits(&rel, opts.max_complexity, policy, compiled_overrides);
     let mut diagnostics = Vec::new();
 
     for report in reports {
@@ -504,6 +518,7 @@ pub fn collect_complexity_with_policy(
     );
 
     let files = discover_complexity_files(paths, opts);
+    let compiled_overrides = compile_complexity_overrides(policy.overrides);
     let per_file = parallel::map_items(&files, true, |path| {
         match analyze_file_with_content(path) {
             Ok((file_reports, suppressions)) => {
@@ -518,6 +533,7 @@ pub fn collect_complexity_with_policy(
                     &suppressions,
                     opts,
                     policy,
+                    &compiled_overrides,
                 );
                 Some((file_reports, diags))
             }

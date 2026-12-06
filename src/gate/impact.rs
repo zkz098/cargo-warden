@@ -6,10 +6,9 @@
 //! 3. Reverse dependency closure over `normal`/`build` edges + 1-hop propagation over `dev` edges
 
 use crate::report::normalize_rel_path;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Scope of Cargo packages to verify in `cargo warden gate`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -169,6 +168,15 @@ pub fn compute_affected_scope(
     base_dir: &Path,
     changed: &BTreeSet<PathBuf>,
 ) -> Result<AffectedScope> {
+    compute_affected_scope_with_cache(base_dir, changed, None)
+}
+
+/// Compute the affected workspace scope for `changed` using an optional shared metadata cache.
+pub fn compute_affected_scope_with_cache(
+    base_dir: &Path,
+    changed: &BTreeSet<PathBuf>,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<AffectedScope> {
     if changed.is_empty() {
         return Ok(AffectedScope::None {
             has_rust_changes: false,
@@ -180,24 +188,20 @@ pub fn compute_affected_scope(
         }
     }
 
-    let graph = load_workspace_graph(base_dir)?;
+    let graph = load_workspace_graph(base_dir, cache)?;
     Ok(compute_affected_from_graph(&graph, changed))
 }
 
-fn load_workspace_graph(base_dir: &Path) -> Result<WorkspaceGraph> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(base_dir)
-        .output()
-        .context("Failed to execute `cargo metadata` for gate impact analysis")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("`cargo metadata` failed: {}", stderr.trim());
-    }
-
-    let meta: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("Failed to parse `cargo metadata` JSON")?;
+fn load_workspace_graph(
+    base_dir: &Path,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<WorkspaceGraph> {
+    let meta = match cache {
+        Some(c) => c.get(base_dir, false)?,
+        None => std::sync::Arc::new(crate::metadata::fetch_cargo_metadata_uncached(
+            base_dir, false,
+        )?),
+    };
 
     let member_ids: BTreeSet<String> = meta["workspace_members"]
         .as_array()

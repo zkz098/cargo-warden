@@ -34,25 +34,30 @@ fn collect_source_files(dir: &Path, module: &[String], out: &mut Vec<SourceFile>
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let fname_os = entry.file_name();
+            let name = fname_os.to_string_lossy();
             if name == "tests" || name == "target" || name.starts_with('.') {
                 continue;
             }
-            let mut child = module.to_vec();
-            child.push(name);
+            let mut child = Vec::with_capacity(module.len() + 1);
+            child.extend_from_slice(module);
+            child.push(name.into_owned());
             collect_source_files(&path, &child, out);
             continue;
         }
         if path.extension().and_then(OsStr::to_str) != Some("rs") {
             continue;
         }
-        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let fname_os = entry.file_name();
+        let file_name = fname_os.to_string_lossy();
         if is_test_file(&file_name) {
             continue;
         }
         let stem = file_name.trim_end_matches(".rs");
-        let mut child = module.to_vec();
-        if stem != "mod" && stem != "lib" && stem != "main" {
+        let is_root_stem = stem == "mod" || stem == "lib" || stem == "main";
+        let mut child = Vec::with_capacity(module.len() + usize::from(!is_root_stem));
+        child.extend_from_slice(module);
+        if !is_root_stem {
             child.push(stem.to_string());
         }
         out.push(SourceFile {

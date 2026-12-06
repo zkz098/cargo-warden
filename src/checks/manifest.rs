@@ -8,11 +8,10 @@ use crate::config::ManifestConfig;
 use crate::report::{Diagnostic, Severity, normalize_rel_path};
 use crate::suppression::{FileSuppressions, collect_unused_suppression_diagnostics};
 use crate::walker::{WalkOptions, collect_files};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ExprMacro, Meta, StmtMacro};
@@ -52,20 +51,16 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn fetch_workspace_members(base_dir: &Path) -> Result<(PathBuf, Vec<MemberCrate>)> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(base_dir)
-        .output()
-        .context("Failed to execute `cargo metadata`")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("`cargo metadata` failed: {}", stderr.trim());
-    }
-
-    let meta: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("Failed to parse `cargo metadata` JSON")?;
+fn fetch_workspace_members(
+    base_dir: &Path,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<(PathBuf, Vec<MemberCrate>)> {
+    let meta = match cache {
+        Some(c) => c.get(base_dir, false)?,
+        None => std::sync::Arc::new(crate::metadata::fetch_cargo_metadata_uncached(
+            base_dir, false,
+        )?),
+    };
 
     let ws_root = meta["workspace_root"]
         .as_str()
@@ -523,6 +518,14 @@ fn check_undeclared_features(
 
 /// Collect workspace manifest consistency diagnostics.
 pub fn collect_manifest(opts: &ManifestOptions<'_>) -> Result<Vec<Diagnostic>> {
+    collect_manifest_with_cache(opts, None)
+}
+
+/// Collect workspace manifest consistency diagnostics using a shared metadata cache.
+pub fn collect_manifest_with_cache(
+    opts: &ManifestOptions<'_>,
+    cache: Option<&crate::metadata::MetadataCache>,
+) -> Result<Vec<Diagnostic>> {
     if let Some(changed) = opts.changeset
         && !changeset_touches_manifests_or_rust(changed, opts.config.check_features)
     {
@@ -532,7 +535,7 @@ pub fn collect_manifest(opts: &ManifestOptions<'_>) -> Result<Vec<Diagnostic>> {
         return Ok(Vec::new());
     }
 
-    let (ws_root, members) = fetch_workspace_members(opts.base_dir)?;
+    let (ws_root, members) = fetch_workspace_members(opts.base_dir, cache)?;
     let ws_root_norm = normalize_lexical(&ws_root);
     let root_manifest_path = ws_root.join("Cargo.toml");
     let root_text = fs::read_to_string(&root_manifest_path)

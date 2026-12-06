@@ -23,6 +23,11 @@ pub use tokens::{
     load_token_mapping, parse_dtcg_tokens, render_theme,
 };
 
+static HEX_RE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"#([0-9a-fA-F]{3,8})\b").expect("valid hex regex"));
+static RGB_RE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"\brgba?\s*\([^)]*\)").expect("valid rgb regex"));
+
 const OWNED_SLINT_RULES: &[&str] = &[
     "slint-theme",
     "slint-spacing",
@@ -100,8 +105,8 @@ pub fn scan_unmapped(ui_dir: &Path, unchanged: &[String]) -> Result<BTreeMap<Str
         "scanning slint files for unmapped color literals"
     );
     let unchanged_set: HashSet<String> = unchanged.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let hex_re = Regex::new(r"#([0-9a-fA-F]{3,8})\b")?;
-    let rgb_re = Regex::new(r"\brgba?\s*\([^)]*\)")?;
+    let hex_re = &*HEX_RE;
+    let rgb_re = &*RGB_RE;
     let slint_files = find_slint_files(ui_dir)?;
     let mut unmapped: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -203,8 +208,8 @@ pub fn collect_theme_with_policy(
 
     let slint_files = collect_target_slint_files(ui_dir, policy, &out_rel);
     let normalized_allow = NormalizedAllowLists::from_policy(policy);
-    let hex_re = Regex::new(r"#([0-9a-fA-F]{3,8})\b")?;
-    let rgb_re = Regex::new(r"\brgba?\s*\([^)]*\)")?;
+    let hex_re = &*HEX_RE;
+    let rgb_re = &*RGB_RE;
 
     let per_file = parallel::map_items(&slint_files, policy.parallel, |file| {
         analyze_slint_file(
@@ -212,8 +217,8 @@ pub fn collect_theme_with_policy(
             policy,
             &normalized_allow,
             known_tokens.as_ref(),
-            &hex_re,
-            &rgb_re,
+            hex_re,
+            rgb_re,
         )
     });
 
@@ -307,12 +312,12 @@ fn collect_target_slint_files(
             changeset: policy.changeset,
         },
     );
-    let matcher = PathPatternMatcher::new(policy.exclude);
+    let matcher = (!policy.exclude.is_empty()).then(|| PathPatternMatcher::new(policy.exclude));
     raw_files
         .into_iter()
         .filter(|path| {
             let rel = normalize_rel_path(policy.base_dir, path);
-            rel != out_rel && !matcher.matches(&rel)
+            rel != out_rel && !matcher.as_ref().is_some_and(|m| m.matches(&rel))
         })
         .collect()
 }
@@ -337,7 +342,11 @@ fn analyze_slint_file(
     let text = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     let rel = normalize_rel_path(policy.base_dir, file);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let suppressions = FileSuppressions::parse(&text);
+    let suppressions = if text.contains("warden:allow") {
+        FileSuppressions::parse(&text)
+    } else {
+        FileSuppressions::default()
+    };
     let mut diags = Vec::new();
     let mut used_refs = BTreeSet::new();
 
