@@ -20,5 +20,5 @@ where
         return items.iter().map(f).collect();
     }
 
-    items.par_iter().map(|item| f(item)).collect()
+    items.par_iter().map(&f).collect()
 }

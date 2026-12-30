@@ -243,9 +243,9 @@ struct EffectiveLimits {
     max_params: Option<usize>,
 }
 
-pub(crate) fn compile_complexity_overrides<'a>(
-    overrides: &'a [ComplexityOverride],
-) -> Vec<(PathPatternMatcher, &'a ComplexityOverride)> {
+pub(crate) fn compile_complexity_overrides(
+    overrides: &[ComplexityOverride],
+) -> Vec<(PathPatternMatcher, &ComplexityOverride)> {
     overrides
         .iter()
         .map(|ov| (PathPatternMatcher::new(&ov.paths), ov))

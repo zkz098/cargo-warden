@@ -119,7 +119,7 @@ pub fn scan_unmapped(ui_dir: &Path, unchanged: &[String]) -> Result<BTreeMap<Str
         let masked = mask_comments_and_strings(&text);
 
         for line in masked.lines() {
-            for (key, _) in find_unmapped_in_masked_line(line, &hex_re, &rgb_re, &unchanged_set) {
+            for (key, _) in find_unmapped_in_masked_line(line, hex_re, rgb_re, &unchanged_set) {
                 let entry = unmapped.entry(key).or_default();
                 if !entry.contains(&file_name) {
                     entry.push(file_name.clone());

@@ -62,9 +62,9 @@ struct EffectiveHygieneRules {
     forbid_println: bool,
 }
 
-pub(crate) fn compile_hygiene_overrides<'a>(
-    overrides: &'a [HygieneOverride],
-) -> Vec<(PathPatternMatcher, &'a HygieneOverride)> {
+pub(crate) fn compile_hygiene_overrides(
+    overrides: &[HygieneOverride],
+) -> Vec<(PathPatternMatcher, &HygieneOverride)> {
     overrides
         .iter()
         .map(|ov| (PathPatternMatcher::new(&ov.paths), ov))
