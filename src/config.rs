@@ -349,6 +349,18 @@ impl Default for I18nConfig {
     }
 }
 
+/// Default file extensions scanned by the complexity checker.
+pub fn default_complexity_extensions() -> Vec<String> {
+    #[cfg(feature = "cuda")]
+    {
+        vec!["rs".to_string(), "cu".to_string(), "cuh".to_string()]
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        vec!["rs".to_string()]
+    }
+}
+
 /// Path-scoped threshold override for `complexity`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -385,6 +397,9 @@ pub struct ComplexityConfig {
     /// Respect `.gitignore` rules while scanning
     #[serde(default = "default_true")]
     pub respect_gitignore: bool,
+    /// File extensions to scan (defaults to ["rs"], plus "cu"/"cuh" with `--features cuda`)
+    #[serde(default = "default_complexity_extensions")]
+    pub extensions: Vec<String>,
     /// Path-scoped threshold overrides (evaluated in order; last match wins)
     pub overrides: Vec<ComplexityOverride>,
 }
@@ -400,6 +415,7 @@ impl Default for ComplexityConfig {
             ignore_tests: true,
             ignore: vec!["target".to_string()],
             respect_gitignore: true,
+            extensions: default_complexity_extensions(),
             overrides: Vec::new(),
         }
     }

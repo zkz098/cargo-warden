@@ -158,7 +158,7 @@ pub enum Commands {
         action: I18nAction,
     },
 
-    /// Scan Rust functions for cognitive complexity, length, and nesting violations
+    /// Scan Rust (and optionally CUDA) functions for cognitive complexity, length, and nesting violations
     Complexity {
         /// Maximum allowed cognitive complexity score per function
         #[arg(long)]
@@ -175,6 +175,9 @@ pub enum Commands {
         /// Paths or files to inspect
         #[arg(long)]
         paths: Vec<PathBuf>,
+        /// File extensions to scan (defaults to rs, plus cu/cuh when built with --features cuda)
+        #[arg(long = "ext")]
+        ext: Vec<String>,
         /// Do not ignore test files
         #[arg(long)]
         no_ignore_tests: bool,

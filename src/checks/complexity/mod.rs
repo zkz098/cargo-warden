@@ -1,10 +1,13 @@
-//! Cognitive Complexity checker for Rust functions and methods.
+//! Cognitive Complexity checker for Rust (and optionally CUDA) functions and methods.
 //!
 //! Follows G. Ann Campbell's Cognitive Complexity specification (SonarSource):
 //! - Increments for breaks in linear control flow (`if`, `match`, `for`, `while`, `loop`).
 //! - Nesting increments when control structures or closures are nested.
 //! - Boolean operator transitions (e.g. sequence of `&&` then `||`).
 //! - Labeled break/continue statements.
+
+#[cfg(feature = "cuda")]
+mod cuda;
 
 use super::parallel;
 use crate::config::ComplexityOverride;
@@ -226,6 +229,22 @@ pub struct ComplexityOptions<'a> {
     pub emit_text: bool,
 }
 
+pub use crate::config::default_complexity_extensions;
+
+/// Returns `true` if `path` has a Rust source extension (`.rs`).
+pub fn is_rust_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("rs"))
+}
+
+/// Returns `true` if `path` has a CUDA source extension (`.cu` or `.cuh`).
+pub fn is_cuda_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cu") || e.eq_ignore_ascii_case("cuh"))
+}
+
 /// Additional function metrics and path-scoped overrides for complexity checks.
 #[derive(Debug, Clone, Default)]
 pub struct ComplexityPolicy<'a> {
@@ -233,6 +252,7 @@ pub struct ComplexityPolicy<'a> {
     pub max_nesting: Option<usize>,
     pub max_params: Option<usize>,
     pub overrides: &'a [ComplexityOverride],
+    pub extensions: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,7 +303,32 @@ fn resolve_limits(
     limits
 }
 
-fn analyze_file_with_content(path: &Path) -> Result<(Vec<ComplexityReport>, FileSuppressions)> {
+pub(crate) fn analyze_file_with_content(
+    path: &Path,
+) -> Result<(Vec<ComplexityReport>, FileSuppressions)> {
+    if is_cuda_file(path) {
+        #[cfg(feature = "cuda")]
+        {
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("Failed to read {}", path.display()))?;
+            let reports = cuda::analyze_cuda_source(path, &content)?;
+            let suppressions = if content.contains("warden:allow") {
+                FileSuppressions::parse(&content)
+            } else {
+                FileSuppressions::default()
+            };
+            return Ok((reports, suppressions));
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            tracing::warn!(
+                path = %path.display(),
+                "CUDA complexity analysis requires building cargo-warden with `--features cuda`"
+            );
+            bail!("CUDA complexity analysis requires the `cuda` feature");
+        }
+    }
+
     tracing::debug!(path = %path.display(), "analyzing rust file for cognitive complexity");
     let content =
         fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
@@ -444,15 +489,54 @@ pub(crate) fn build_complexity_diagnostics_with_policy(
     diagnostics
 }
 
-pub(crate) fn discover_complexity_files(
+fn resolve_effective_extensions(extensions: &[String]) -> Vec<String> {
+    let raw = if extensions.is_empty() {
+        default_complexity_extensions()
+    } else {
+        extensions.to_vec()
+    };
+
+    #[cfg(feature = "cuda")]
+    {
+        raw
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let mut has_cuda = false;
+        let filtered: Vec<String> = raw
+            .into_iter()
+            .filter(|ext| {
+                let norm = ext.trim_start_matches('.');
+                if norm.eq_ignore_ascii_case("cu") || norm.eq_ignore_ascii_case("cuh") {
+                    has_cuda = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if has_cuda {
+            tracing::warn!(
+                "CUDA complexity analysis requires building cargo-warden with `--features cuda`; skipping .cu/.cuh files"
+            );
+        }
+        filtered
+    }
+}
+
+pub(crate) fn discover_complexity_files_with_extensions(
     paths: &[PathBuf],
     opts: &ComplexityOptions<'_>,
+    extensions: &[String],
 ) -> Vec<PathBuf> {
-    let rust_exts = vec!["rs".to_string()];
+    let effective_exts = resolve_effective_extensions(extensions);
+    if effective_exts.is_empty() {
+        return Vec::new();
+    }
     let files = collect_files(
         paths,
         &WalkOptions {
-            extensions: &rust_exts,
+            extensions: &effective_exts,
             ignore_patterns: opts.ignore_patterns,
             respect_gitignore: opts.respect_gitignore,
             base_dir: Some(opts.base_dir),
@@ -472,7 +556,10 @@ pub(crate) fn discover_complexity_files(
             let is_test = path_str.contains("/tests/")
                 || file_name.ends_with("_test.rs")
                 || file_name.ends_with("_tests.rs")
-                || file_name == "tests.rs";
+                || file_name == "tests.rs"
+                || file_name.ends_with("_test.cu")
+                || file_name.ends_with("_tests.cu")
+                || file_name.ends_with("_test.cuh");
             if is_test {
                 tracing::trace!(file = %path.display(), "skipping test file");
             }
@@ -517,7 +604,7 @@ pub fn collect_complexity_with_policy(
         "starting cognitive complexity check"
     );
 
-    let files = discover_complexity_files(paths, opts);
+    let files = discover_complexity_files_with_extensions(paths, opts, policy.extensions);
     let compiled_overrides = compile_complexity_overrides(policy.overrides);
     let per_file = parallel::map_items(&files, true, |path| {
         match analyze_file_with_content(path) {
@@ -538,7 +625,7 @@ pub fn collect_complexity_with_policy(
                 Some((file_reports, diags))
             }
             Err(err) => {
-                tracing::warn!(file = %path.display(), error = %err, "failed to parse rust file; skipping");
+                tracing::warn!(file = %path.display(), error = %err, "failed to analyze file; skipping");
                 None
             }
         }

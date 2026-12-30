@@ -176,6 +176,7 @@ fn dispatch_command(
             max_nesting,
             max_params,
             paths,
+            ext,
             no_ignore_tests,
             no_gitignore,
         } => handle_complexity(
@@ -186,6 +187,7 @@ fn dispatch_command(
             max_nesting,
             max_params,
             paths,
+            ext,
             no_ignore_tests,
             no_gitignore,
             ctx,

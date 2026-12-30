@@ -76,6 +76,7 @@ fn dedup_key(base_dir: &Path, path: &Path) -> PathBuf {
 
 pub(crate) struct ComplexityPlan {
     task_indices: Vec<usize>,
+    extra_files: Vec<PathBuf>,
     max_complexity: usize,
 }
 
@@ -173,14 +174,24 @@ fn plan_complexity(
         changeset: opts.changeset,
         emit_text: false,
     };
-    let files = complexity::discover_complexity_files(&search_paths, &comp_opts);
-    let task_indices = files
-        .iter()
-        .map(|p| registry.register(base_dir, p, TaskRole::Complexity))
-        .collect();
+    let files = complexity::discover_complexity_files_with_extensions(
+        &search_paths,
+        &comp_opts,
+        &comp_cfg.extensions,
+    );
+    let mut task_indices = Vec::new();
+    let mut extra_files = Vec::new();
+    for p in files {
+        if complexity::is_rust_file(&p) {
+            task_indices.push(registry.register(base_dir, &p, TaskRole::Complexity));
+        } else {
+            extra_files.push(p);
+        }
+    }
 
     Some(ComplexityPlan {
         task_indices,
+        extra_files,
         max_complexity: comp_cfg.max,
     })
 }
@@ -412,6 +423,7 @@ pub(crate) fn finish_complexity_outcome(
         max_nesting: comp_cfg.max_nesting,
         max_params: comp_cfg.max_params,
         overrides: &comp_cfg.overrides,
+        extensions: &comp_cfg.extensions,
     };
 
     let compiled_overrides = complexity::compile_complexity_overrides(policy.overrides);
@@ -419,22 +431,37 @@ pub(crate) fn finish_complexity_outcome(
     let mut files_scanned = 0usize;
     let mut diags = Vec::new();
 
-    for &idx in &plan.task_indices {
-        let res = &results[idx];
-        let (Some(file_reports), Some(suppressions)) = (&res.complexity_reports, &res.suppressions)
-        else {
-            continue;
-        };
+    let mut push = |path: &Path, reports: &[ComplexityReport], sup: &FileSuppressions| {
         files_scanned += 1;
-        report_count += file_reports.len();
+        report_count += reports.len();
         diags.extend(complexity::build_complexity_diagnostics_with_policy(
-            &tasks[idx].path,
-            file_reports,
-            suppressions,
+            path,
+            reports,
+            sup,
             &comp_opts,
             &policy,
             &compiled_overrides,
         ));
+    };
+
+    for &idx in &plan.task_indices {
+        let res = &results[idx];
+        if let (Some(reports), Some(sup)) = (&res.complexity_reports, &res.suppressions) {
+            push(&tasks[idx].path, reports, sup);
+        }
+    }
+
+    if !plan.extra_files.is_empty() {
+        let extra = parallel::map_items(&plan.extra_files, opts.parallel, |p| {
+            complexity::analyze_file_with_content(p)
+                .map_err(|err| tracing::warn!(file = %p.display(), error = %err, "skipping file"))
+                .ok()
+        });
+        for (path, res) in plan.extra_files.iter().zip(extra) {
+            if let Some((reports, sup)) = res {
+                push(path, &reports, &sup);
+            }
+        }
     }
 
     let ok_line = (!diags

@@ -520,6 +520,7 @@ pub(crate) fn handle_complexity(
     max_nesting: Option<usize>,
     max_params: Option<usize>,
     paths: Vec<PathBuf>,
+    ext: Vec<String>,
     no_ignore_tests: bool,
     no_gitignore: bool,
     ctx: &RuntimeContext,
@@ -531,6 +532,11 @@ pub(crate) fn handle_complexity(
     } else {
         &paths
     };
+    let extensions = if ext.is_empty() {
+        &comp_cfg.extensions
+    } else {
+        &ext
+    };
     let search_paths = join_paths(base_dir, raw_paths);
     let ignore_tests = !no_ignore_tests && comp_cfg.ignore_tests;
     let respect_gitignore = !no_gitignore && comp_cfg.respect_gitignore;
@@ -541,6 +547,7 @@ pub(crate) fn handle_complexity(
         max_nesting: max_nesting.or(comp_cfg.max_nesting),
         max_params: max_params.or(comp_cfg.max_params),
         overrides: &comp_cfg.overrides,
+        extensions,
     };
 
     let (reports, files_scanned, diagnostics) = checks::complexity::collect_complexity_with_policy(
