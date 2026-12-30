@@ -36,19 +36,43 @@ pub struct FileLengthOptions<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawStringStyle {
+    None,
+    Rust,
+    Kotlin,
+    Cpp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommentStyle {
-    Slash { nested_block: bool },
+    Slash {
+        nested_block: bool,
+        raw_strings: RawStringStyle,
+    },
     Hash,
     BlankOnly,
 }
 
 fn comment_style_for_ext(ext: &str) -> CommentStyle {
     match ext.to_ascii_lowercase().as_str() {
-        "rs" => CommentStyle::Slash { nested_block: true },
-        "slint" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "js" | "jsx" | "ts" | "tsx"
-        | "java" | "go" | "kt" | "kts" | "swift" | "css" | "scss" => CommentStyle::Slash {
-            nested_block: false,
+        "rs" => CommentStyle::Slash {
+            nested_block: true,
+            raw_strings: RawStringStyle::Rust,
         },
+        "kt" | "kts" => CommentStyle::Slash {
+            nested_block: true,
+            raw_strings: RawStringStyle::Kotlin,
+        },
+        "cu" | "cuh" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => CommentStyle::Slash {
+            nested_block: false,
+            raw_strings: RawStringStyle::Cpp,
+        },
+        "slint" | "js" | "jsx" | "ts" | "tsx" | "java" | "go" | "swift" | "css" | "scss" => {
+            CommentStyle::Slash {
+                nested_block: false,
+                raw_strings: RawStringStyle::None,
+            }
+        }
         "py" | "toml" | "yml" | "yaml" | "sh" | "bash" | "zsh" | "rb" | "pl" | "r" => {
             CommentStyle::Hash
         }
@@ -73,9 +97,10 @@ fn count_physical_lines(content: &str) -> usize {
 pub fn count_effective_lines(content: &str, ext: &str) -> usize {
     let style = comment_style_for_ext(ext);
     match style {
-        CommentStyle::Slash { nested_block } => {
-            count_slash_sloc(content, nested_block, ext == "rs")
-        }
+        CommentStyle::Slash {
+            nested_block,
+            raw_strings,
+        } => count_slash_sloc(content, nested_block, raw_strings),
         CommentStyle::Hash => count_hash_sloc(content),
         CommentStyle::BlankOnly => content.lines().filter(|l| !l.trim().is_empty()).count(),
     }
@@ -139,22 +164,62 @@ fn parse_raw_string_start(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
     }
 }
 
+fn parse_cpp_raw_string_start(bytes: &[u8], pos: usize) -> Option<(usize, Vec<u8>)> {
+    // Matches R"delim(...)delim" with optional u8, u, U, or L prefix.
+    let mut idx = pos;
+    if bytes[idx..].starts_with(b"u8") {
+        idx += 2;
+    } else if matches!(bytes.get(idx), Some(b'u' | b'U' | b'L')) {
+        idx += 1;
+    }
+    if !bytes[idx..].starts_with(b"R\"") {
+        return None;
+    }
+    idx += 2;
+    let delim_start = idx;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b == b'(' {
+            let delim = &bytes[delim_start..idx];
+            if delim.len() > 16 {
+                return None;
+            }
+            let mut closing = Vec::with_capacity(delim.len() + 2);
+            closing.push(b')');
+            closing.extend_from_slice(delim);
+            closing.push(b'"');
+            return Some((idx + 1, closing));
+        }
+        if !b.is_ascii() || b == b')' || b == b'\\' || b.is_ascii_whitespace() {
+            return None;
+        }
+        idx += 1;
+    }
+    None
+}
+
+enum ActiveRawString {
+    Rust { hashes: usize },
+    KotlinTripleQuote,
+    Cpp { closing: Vec<u8> },
+}
+
 struct SlashSlocScanner {
     nested_block: bool,
-    is_rust: bool,
+    raw_strings: RawStringStyle,
     block_depth: usize,
     in_string: bool,
-    raw_hashes: Option<usize>,
+    active_raw: Option<ActiveRawString>,
 }
 
 impl SlashSlocScanner {
-    fn new(nested_block: bool, is_rust: bool) -> Self {
+    fn new(nested_block: bool, raw_strings: RawStringStyle) -> Self {
         Self {
             nested_block,
-            is_rust,
+            raw_strings,
             block_depth: 0,
             in_string: false,
-            raw_hashes: None,
+            active_raw: None,
         }
     }
 
@@ -166,9 +231,9 @@ impl SlashSlocScanner {
         let mut escaped = false;
 
         while i < len {
-            if let Some(hashes) = self.raw_hashes {
+            if self.active_raw.is_some() {
                 has_code = true;
-                i += self.step_raw_string(bytes, i, hashes);
+                i += self.step_raw_string(bytes, i);
                 continue;
             }
             if self.in_string {
@@ -208,13 +273,29 @@ impl SlashSlocScanner {
         has_code
     }
 
-    fn step_raw_string(&mut self, bytes: &[u8], i: usize, hashes: usize) -> usize {
-        let end = i + hashes;
-        if bytes[i] == b'"' && end < bytes.len() && bytes[i + 1..=end].iter().all(|&b| b == b'#') {
-            self.raw_hashes = None;
-            return hashes + 1;
+    fn step_raw_string(&mut self, bytes: &[u8], i: usize) -> usize {
+        let close_len = match self.active_raw.as_ref() {
+            Some(ActiveRawString::Rust { hashes }) => {
+                let end = i + *hashes;
+                (bytes[i] == b'"'
+                    && end < bytes.len()
+                    && bytes[i + 1..=end].iter().all(|&b| b == b'#'))
+                .then_some(*hashes + 1)
+            }
+            Some(ActiveRawString::KotlinTripleQuote) => {
+                (bytes[i..].starts_with(b"\"\"\"") && bytes.get(i + 3) != Some(&b'"')).then_some(3)
+            }
+            Some(ActiveRawString::Cpp { closing }) => {
+                bytes[i..].starts_with(closing).then_some(closing.len())
+            }
+            None => None,
+        };
+        if let Some(len) = close_len {
+            self.active_raw = None;
+            len
+        } else {
+            1
         }
-        1
     }
 
     fn step_string(&mut self, byte: u8, escaped: &mut bool) {
@@ -240,16 +321,34 @@ impl SlashSlocScanner {
     }
 
     fn try_enter_raw_string(&mut self, bytes: &[u8], i: usize) -> Option<usize> {
-        if !self.is_rust {
-            return None;
-        }
         let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        if prev_is_ident {
-            return None;
+        match self.raw_strings {
+            RawStringStyle::None => None,
+            RawStringStyle::Rust => {
+                if prev_is_ident {
+                    return None;
+                }
+                let (after_quote, hashes) = parse_raw_string_start(bytes, i)?;
+                self.active_raw = Some(ActiveRawString::Rust { hashes });
+                Some(after_quote)
+            }
+            RawStringStyle::Kotlin => {
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    self.active_raw = Some(ActiveRawString::KotlinTripleQuote);
+                    Some(i + 3)
+                } else {
+                    None
+                }
+            }
+            RawStringStyle::Cpp => {
+                if prev_is_ident {
+                    return None;
+                }
+                let (after_open_paren, closing) = parse_cpp_raw_string_start(bytes, i)?;
+                self.active_raw = Some(ActiveRawString::Cpp { closing });
+                Some(after_open_paren)
+            }
         }
-        let (after_quote, hashes) = parse_raw_string_start(bytes, i)?;
-        self.raw_hashes = Some(hashes);
-        Some(after_quote)
     }
 }
 
@@ -257,8 +356,8 @@ fn is_pair(bytes: &[u8], i: usize, first: u8, second: u8) -> bool {
     i + 1 < bytes.len() && bytes[i] == first && bytes[i + 1] == second
 }
 
-fn count_slash_sloc(content: &str, nested_block: bool, is_rust: bool) -> usize {
-    let mut scanner = SlashSlocScanner::new(nested_block, is_rust);
+fn count_slash_sloc(content: &str, nested_block: bool, raw_strings: RawStringStyle) -> usize {
+    let mut scanner = SlashSlocScanner::new(nested_block, raw_strings);
     content.lines().filter(|l| scanner.scan_line(l)).count()
 }
 

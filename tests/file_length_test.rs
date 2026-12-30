@@ -180,3 +180,221 @@ pub fn demo() {
     assert_eq!(reports[0].physical_lines, 41);
     assert_eq!(reports[0].lines, 1);
 }
+
+#[test]
+fn test_cuda_effective_lines_and_threshold() {
+    let cuda_src = r##"
+// single line comment
+/* multi-line
+   block comment
+*/
+
+__global__ void saxpy(int n, float a, float *x, float *y) {
+    const char *s = R"(/* not a comment */)"; // trailing comment counts as 1
+    const char *ptx = R"ptx(
+// not a comment
+mov.u32 %r1, %tid.x;
+)ptx";
+    /* non-nested /* block comment ends here */
+    if (n > 0) y[0] = a * x[0];
+}
+"##;
+    // Code lines:
+    // 1. __global__ void saxpy(...) {
+    // 2. const char *s = R"(/* not a comment */)"; // ...
+    // 3. const char *ptx = R"ptx(
+    // 4. // not a comment
+    // 5. mov.u32 %r1, %tid.x;
+    // 6. )ptx";
+    // 7. if (n > 0) y[0] = a * x[0];
+    // 8. }
+    assert_eq!(count_effective_lines(cuda_src, "cu"), 8);
+    assert_eq!(count_effective_lines(cuda_src, "CU"), 8);
+
+    let header_src =
+        "// header comment\n/* block */\n__device__ float square(float v) { return v * v; }\n";
+    assert_eq!(count_effective_lines(header_src, "cuh"), 1);
+
+    let dir = tempdir().unwrap();
+    let cu_file = format!(
+        "{}{}",
+        "// comment\n\n".repeat(10),
+        "__global__ void k() {}\n"
+    );
+    let cuh_file = format!(
+        "{}{}",
+        "/* doc\n * line\n */\n".repeat(4),
+        "__device__ int f() { return 1; }\n"
+    );
+    fs::write(dir.path().join("kernel.cu"), cu_file).unwrap();
+    fs::write(dir.path().join("kernel.cuh"), cuh_file).unwrap();
+
+    let exts = vec!["cu".to_string(), "cuh".to_string()];
+
+    // Physical lines (kernel.cu: 21, kernel.cuh: 13) exceed 5
+    assert!(
+        check_file_length_with_options(
+            &[dir.path().to_path_buf()],
+            &FileLengthOptions {
+                base_dir: dir.path(),
+                max_lines: 5,
+                extensions: &exts,
+                ignore_patterns: &[],
+                mode: LineCountMode::Physical,
+                respect_gitignore: true,
+                changeset: None,
+                emit_text: false,
+            },
+        )
+        .is_err()
+    );
+
+    // Effective SLOC (1 <= 5 for both) passes
+    let reports = check_file_length_with_options(
+        &[dir.path().to_path_buf()],
+        &FileLengthOptions {
+            base_dir: dir.path(),
+            max_lines: 5,
+            extensions: &exts,
+            ignore_patterns: &[],
+            mode: LineCountMode::Effective,
+            respect_gitignore: true,
+            changeset: None,
+            emit_text: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|r| r.effective_lines == 1 && r.lines == 1)
+    );
+
+    // Effective lines exceed threshold when max_lines = 0
+    assert!(
+        check_file_length_with_options(
+            &[dir.path().to_path_buf()],
+            &FileLengthOptions {
+                base_dir: dir.path(),
+                max_lines: 0,
+                extensions: &exts,
+                ignore_patterns: &[],
+                mode: LineCountMode::Effective,
+                respect_gitignore: true,
+                changeset: None,
+                emit_text: false,
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn test_kotlin_effective_lines_and_threshold() {
+    let kt_src = r##"
+// single line comment
+/** KDoc comment
+ *  details
+ */
+/* outer
+   /* nested block comment */
+   still in outer comment
+*/
+
+fun demo() {
+    val url = "https://example.com" // trailing comment counts as 1
+    val raw = """
+// not a comment
+/* also not a comment */
+"""
+    val trailing = """foo""""
+}
+"##;
+    // Code lines:
+    // 1. fun demo() {
+    // 2. val url = "https://example.com" // ...
+    // 3. val raw = """
+    // 4. // not a comment
+    // 5. /* also not a comment */
+    // 6. """
+    // 7. val trailing = """foo""""
+    // 8. }
+    assert_eq!(count_effective_lines(kt_src, "kt"), 8);
+    assert_eq!(count_effective_lines(kt_src, "kts"), 8);
+
+    // Ensure closing of """foo"""" actually exited raw string mode before the comment below.
+    let kt_trailing_comment =
+        "val s = \"\"\"foo\"\"\"\"\n// comment after trailing quote\nval x = 1\n";
+    assert_eq!(count_effective_lines(kt_trailing_comment, "kt"), 2);
+
+    let dir = tempdir().unwrap();
+    let kt_file = format!("{}{}", "// comment\n\n".repeat(10), "fun main() {}\n");
+    let kts_file = format!(
+        "{}{}",
+        "/* outer /* inner */ outer */\n".repeat(6),
+        "println(\"hi\")\n"
+    );
+    fs::write(dir.path().join("Main.kt"), kt_file).unwrap();
+    fs::write(dir.path().join("build.gradle.kts"), kts_file).unwrap();
+
+    let exts = vec!["kt".to_string(), "kts".to_string()];
+
+    // Physical lines (Main.kt: 21, build.gradle.kts: 7) exceed 5
+    assert!(
+        check_file_length_with_options(
+            &[dir.path().to_path_buf()],
+            &FileLengthOptions {
+                base_dir: dir.path(),
+                max_lines: 5,
+                extensions: &exts,
+                ignore_patterns: &[],
+                mode: LineCountMode::Physical,
+                respect_gitignore: true,
+                changeset: None,
+                emit_text: false,
+            },
+        )
+        .is_err()
+    );
+
+    // Effective SLOC (1 <= 5 for both) passes
+    let reports = check_file_length_with_options(
+        &[dir.path().to_path_buf()],
+        &FileLengthOptions {
+            base_dir: dir.path(),
+            max_lines: 5,
+            extensions: &exts,
+            ignore_patterns: &[],
+            mode: LineCountMode::Effective,
+            respect_gitignore: true,
+            changeset: None,
+            emit_text: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|r| r.effective_lines == 1 && r.lines == 1)
+    );
+
+    // Effective lines exceed threshold when max_lines = 0
+    assert!(
+        check_file_length_with_options(
+            &[dir.path().to_path_buf()],
+            &FileLengthOptions {
+                base_dir: dir.path(),
+                max_lines: 0,
+                extensions: &exts,
+                ignore_patterns: &[],
+                mode: LineCountMode::Effective,
+                respect_gitignore: true,
+                changeset: None,
+                emit_text: false,
+            },
+        )
+        .is_err()
+    );
+}
